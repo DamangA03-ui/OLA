@@ -60,7 +60,8 @@ pre{background:var(--bg2);border:1.5px solid var(--line);border-radius:12px;padd
 .top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:max(10px,env(safe-area-inset-top)) 14px 10px;background:var(--bg2);border-bottom:1.5px solid var(--line);position:relative;z-index:2}
 .room{min-width:0}
 .room h1{margin:0;font-size:1.15em;font-weight:750;font-stretch:90%;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.status{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:.8em}
+.status{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:.8em;min-width:0}
+.status #onl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .status i{width:8px;height:8px;border-radius:50%;background:#d9a441}
 .status.on i{background:#58c48a}
 .status.off i{background:#e5766b}
@@ -182,7 +183,7 @@ pre{background:var(--bg2);border:1.5px solid var(--line);border-radius:12px;padd
 
 <noscript><p style="padding:24px">Ola membutuhkan JavaScript.</p></noscript>
 
-<aside id="side" aria-label="Daftar room"><h2>Ola</h2><ul class="rooms" id="sideList"></ul><button class="btn ghost block" id="sideAdd" type="button">Masuk atau buat room</button><small class="ver">v2026.11.17-d</small></aside>
+<aside id="side" aria-label="Daftar room"><h2>Ola</h2><ul class="rooms" id="sideList"></ul><button class="btn ghost block" id="sideAdd" type="button">Masuk atau buat room</button><small class="ver">v2026.11.18-a</small></aside>
 
 <!-- 1. Alamat database (sekali saja, oleh pembuat) -->
 <section id="v-setup" class="view" hidden>
@@ -248,7 +249,7 @@ pre{background:var(--bg2);border:1.5px solid var(--line);border-radius:12px;padd
         <button class="btn ghost" id="resetDb" type="button">Ganti database</button>
       </div>
     </details>
-    <small class="ver">v2026.11.17-d</small>
+    <small class="ver">v2026.11.18-a</small>
   </div>
 </section>
 
@@ -257,7 +258,7 @@ pre{background:var(--bg2);border:1.5px solid var(--line);border-radius:12px;padd
   <header class="top">
     <div class="room">
       <h1 id="roomTitle"></h1>
-      <div class="status" id="status"><i></i><span>Menyambung…</span></div>
+      <div class="status" id="status"><i></i><span id="statusTxt">Menyambung…</span><span id="onl"></span></div>
     </div>
     <nav>
       <button class="chip" id="btnTheme" type="button">Tema</button>
@@ -588,7 +589,7 @@ function loadImg(id) {
 
 /* ---------- stream waktu nyata ---------- */
 function setStatus(kind, text) {
-  const s = $('#status'); s.className = 'status ' + kind; s.lastElementChild.textContent = text;
+  const s = $('#status'); s.className = 'status ' + kind; $('#statusTxt').textContent = text; renderOnline();
 }
 function connect() {
   if (S.es) S.es.close();
@@ -1014,15 +1015,15 @@ function detectIncoming() {
 }
 
 /* ---------- masuk dan keluar room ---------- */
-const ONLINE_MS = 300000; // dianggap keluar bila tidak ada sinyal selama 5 menit
+const ONLINE_MS = 150000; // dianggap offline bila tidak ada sinyal selama 2,5 menit
 let presTimer = 0;
 const srvNow = () => Date.now() + S.skew;
 async function beat() {
   if (!S.key || !S.user) return;
   const key = S.key;
   try {
-    const r = await rest('PUT', `rooms/${key}/presence/${S.cid}`, { u: S.user, t: { '.sv': 'timestamp' } });
-    if (key === S.key && r && typeof r.t === 'number') { S.skew = r.t - Date.now(); S.skewOk = true; }
+    const r = await rest('PUT', `rooms/${key}/presence/${S.cid}`, { u: S.user, t: { '.sv': 'timestamp' }, h: document.hidden });
+    if (key === S.key && r && typeof r.t === 'number') { S.skew = r.t - Date.now(); S.skewOk = true; renderOnline(); }
   } catch {}
 }
 function dropPresence(keep) {
@@ -1036,8 +1037,22 @@ function whoOnline() {
   }
   return out;
 }
+// Daftar anggota yang sedang tersambung, tampil di header
+function renderOnline() {
+  const box = $('#onl'); if (!box) return;
+  const by = {}, p = S.tree.presence, now = srvNow();
+  if (S.skewOk && $('#status').classList.contains('on') && p && typeof p === 'object') {
+    for (const [c, v] of Object.entries(p)) {
+      if (c === S.cid || !v || typeof v.u !== 'string' || typeof v.t !== 'number' || now - v.t >= ONLINE_MS) continue;
+      const n = v.u.slice(0, 24); by[n] = (by[n] === undefined ? true : by[n]) && !!v.h;
+    }
+  }
+  const names = Object.keys(by).map(n => n + (by[n] ? ' (di latar)' : ''));
+  box.textContent = names.length ? '· Online: ' + names.join(', ') : '';
+}
 function checkPresence() {
   if (!S.skewOk) return;
+  renderOnline();
   const cur = whoOnline(), prev = S.online; S.online = cur;
   if (!prev) return; // pemuatan pertama hanya dicatat
   const joined = [...new Set(Object.keys(cur).filter(c => !(c in prev)).map(c => cur[c]))];
@@ -1288,7 +1303,7 @@ function boot() {
   };
   for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, ensureAudio, { once: true });
   window.addEventListener('focus', clearUnread);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { clearUnread(); beat(); markRead(S.newestT); } });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { clearUnread(); markRead(S.newestT); } beat(); });
   window.addEventListener('focus', () => markRead(S.newestT));
   window.addEventListener('pagehide', e => { if (!e.persisted) dropPresence(true); });
   window.addEventListener('pageshow', e => { if (e.persisted && S.key) beat(); });
