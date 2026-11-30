@@ -123,6 +123,8 @@ pre{background:var(--bg2);border:1.5px solid var(--line);border-radius:12px;padd
 .rooms .go{flex:1;min-width:0;text-align:left;padding:12px 14px;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer}
 .rooms .go b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rooms .go small{display:block;opacity:.7;margin-top:2px}
+.rooms .go{position:relative}
+.rooms .bdg{position:absolute;right:10px;top:50%;transform:translateY(-50%);min-width:22px;height:22px;padding:0 6px;border-radius:11px;background:var(--mine);color:var(--mine-ink,#1c1c1c);font-weight:700;font-size:.8em;display:grid;place-items:center}
 .rooms .go:hover{background:var(--line)}
 .rooms .rm{width:48px;border:0;border-left:1px solid var(--line);background:transparent;color:inherit;font-size:1.1em;cursor:pointer}
 .meta .tick{opacity:.6;letter-spacing:-.15em;margin-right:.15em}
@@ -183,7 +185,7 @@ pre{background:var(--bg2);border:1.5px solid var(--line);border-radius:12px;padd
 
 <noscript><p style="padding:24px">Ola membutuhkan JavaScript.</p></noscript>
 
-<aside id="side" aria-label="Daftar room"><h2>Ola</h2><ul class="rooms" id="sideList"></ul><button class="btn ghost block" id="sideAdd" type="button">Masuk atau buat room</button><small class="ver">v2026.11.18-a</small></aside>
+<aside id="side" aria-label="Daftar room"><h2>Ola</h2><ul class="rooms" id="sideList"></ul><button class="btn ghost block" id="sideAdd" type="button">Masuk atau buat room</button><small class="ver">v2026.11.18-b</small></aside>
 
 <!-- 1. Alamat database (sekali saja, oleh pembuat) -->
 <section id="v-setup" class="view" hidden>
@@ -249,7 +251,7 @@ pre{background:var(--bg2);border:1.5px solid var(--line);border-radius:12px;padd
         <button class="btn ghost" id="resetDb" type="button">Ganti database</button>
       </div>
     </details>
-    <small class="ver">v2026.11.18-a</small>
+    <small class="ver">v2026.11.18-b</small>
   </div>
 </section>
 
@@ -323,6 +325,7 @@ pre{background:var(--bg2);border:1.5px solid var(--line);border-radius:12px;padd
     <label class="check"><input type="checkbox" id="pSound"> Bunyi saat pesan masuk</label>
     <label class="check"><input type="checkbox" id="pPres"> Beri tahu saat anggota masuk atau keluar room</label>
     <label class="check"><input type="checkbox" id="pRead"> Tunjukkan tanda sudah dibaca ke anggota lain</label>
+    <label class="check"><input type="checkbox" id="pOther"> Beri tahu pesan baru dari room lain</label>
     <p class="hint" id="notifHint"></p>
     <h3>Kunci room</h3>
     <label class="field" style="margin:0"><span id="lockLbl">Kunci untuk membuka room ini dari daftar</span>
@@ -506,6 +509,7 @@ function show(id) {
   document.body.classList.toggle('in-chat', id === 'v-chat');
   document.body.classList.toggle('in-list', id === 'v-list');
   if (id === 'v-chat' || id === 'v-list') renderSide();
+  syncWatch();
   window.scrollTo(0, 0);
 }
 let toastTimer;
@@ -978,8 +982,9 @@ function beep() {
   } catch {}
 }
 function setTitle() {
-  document.title = unread ? `(${unread}) Ola` : 'Ola';
-  try { if (unread) navigator.setAppBadge(unread); else navigator.clearAppBadge(); } catch {}
+  const n = unread + watchTotal();
+  document.title = n ? `(${n}) Ola` : 'Ola';
+  try { if (n) navigator.setAppBadge(n); else navigator.clearAppBadge(); } catch {}
 }
 function clearUnread() { if (unread) { unread = 0; setTitle(); } }
 
@@ -1068,6 +1073,68 @@ function checkPresence() {
   }
 }
 
+/* ---------- pesan baru di room lain ---------- */
+// Tiap room lain di daftar dipantau lewat satu aliran kecil (40 pesan terbaru, teks saja)
+const seenKey = k => 'ngobrol.seen.' + k;
+const getSeen = k => SS.get(seenKey(k), null);
+function markSeen(k, t) { if (k && t) SS.set(seenKey(k), t); }
+const watchers = new Map();
+function unreadOf(k) {
+  const w = watchers.get(k), seen = getSeen(k); if (!w || seen == null) return 0;
+  let n = 0;
+  for (const m of Object.values(w.msgs)) if (m && typeof m === 'object' && m.c !== S.cid && typeof m.t === 'number' && m.t > seen) n++;
+  return n;
+}
+function watchTotal() { let n = 0; for (const k of watchers.keys()) n += unreadOf(k); return n; }
+function stopWatch(k) { const w = watchers.get(k); if (w) { try { w.es.close(); } catch {} watchers.delete(k); } }
+function syncWatch() {
+  if (!S.db) return;
+  const want = new Set(PREFS.other === false ? [] : getRooms().map(r => r.key).filter(k => k !== S.key));
+  for (const k of [...watchers.keys()]) if (!want.has(k)) stopWatch(k);
+  for (const k of want) if (!watchers.has(k)) startWatch(k);
+  setTitle();
+}
+function startWatch(k) {
+  const w = { es: null, msgs: {}, ready: false, known: new Set() };
+  watchers.set(k, w);
+  const es = new EventSource(`${S.db}/rooms/${k}/messages.json?orderBy=%22%24key%22&limitToLast=40`);
+  w.es = es;
+  const apply = (fn, e) => { let d; try { d = JSON.parse(e.data); } catch { return; } w.msgs = fn(w.msgs, d.path, d.data); onWatch(k, w); };
+  es.addEventListener('put', e => apply(putInto, e));
+  es.addEventListener('patch', e => apply(patchInto, e));
+  es.addEventListener('cancel', () => stopWatch(k));
+  es.addEventListener('auth_revoked', () => stopWatch(k));
+}
+function onWatch(k, w) {
+  const seen = getSeen(k) == null ? 0 : getSeen(k), fresh = [];
+  for (const [id, m] of Object.entries(w.msgs)) {
+    if (w.known.has(id)) continue;
+    w.known.add(id);
+    if (w.ready && m && typeof m === 'object' && typeof m.u === 'string' && m.c !== S.cid && typeof m.t === 'number' && m.t > seen) fresh.push(Object.assign({ id }, m));
+  }
+  if (!w.ready) {
+    w.ready = true;
+    if (getSeen(k) == null) { // pertama kali: pesan yang sudah ada dianggap terlihat
+      let mx = 0; for (const m of Object.values(w.msgs)) if (m && typeof m.t === 'number' && m.t > mx) mx = m.t;
+      markSeen(k, mx || Date.now() + S.skew);
+    }
+  }
+  if (fresh.length) { fresh.sort((a, b) => a.t - b.t); notifyOther(k, fresh); }
+  renderSide(); if (!$('#v-list').hidden) fillRooms($('#roomList'));
+  setTitle();
+}
+function notifyOther(k, fresh) {
+  const r = getRooms().find(x => x.key === k), name = r ? r.name : 'Room lain', last = fresh[fresh.length - 1];
+  const detail = hasLock(k) ? last.u + ' mengirim pesan' // room terkunci: isi pesan tidak ditampilkan
+    : fresh.length > 1 ? fresh.length + ' pesan baru, terbaru dari ' + last.u
+    : last.u + ': ' + (last.text ? String(last.text).slice(0, 60) : last.s ? 'Stiker' : 'Gambar');
+  if (PREFS.sound) beep();
+  toast(name + ' · ' + detail);
+  if (PREFS.notif && (document.hidden || !document.hasFocus()) && 'Notification' in window && Notification.permission === 'granted') {
+    try { const n = new Notification(name, { body: detail, tag: 'ola-room-' + k }); n.onclick = () => { window.focus(); n.close(); }; } catch {}
+  }
+}
+
 /* ---------- tanda dibaca ---------- */
 // Mencatat pesan terbaru yang sudah terlihat; hanya saat jendela sedang dilihat
 function markRead(t) {
@@ -1084,7 +1151,7 @@ function syncSettings() {
   const sup = 'Notification' in window, perm = sup ? Notification.permission : 'denied';
   $('#pNotif').disabled = !sup;
   $('#pNotif').checked = sup && perm === 'granted' && PREFS.notif;
-  $('#pSound').checked = PREFS.sound; $('#pPres').checked = PREFS.pres; $('#pRead').checked = PREFS.read;
+  $('#pSound').checked = PREFS.sound; $('#pPres').checked = PREFS.pres; $('#pRead').checked = PREFS.read; $('#pOther').checked = PREFS.other !== false;
   $('#notifHint').textContent = !sup
     ? 'Browser ini tidak mendukung notifikasi desktop.'
     : perm === 'denied'
@@ -1169,6 +1236,7 @@ function fillRooms(ul) {
   for (const r of getRooms()) {
     const li = el('li', r.key === S.key ? 'on' : null), go = el('button', 'go'); go.type = 'button';
     go.append(el('b', null, r.name), el('small', null, 'Sebagai ' + r.user + (hasLock(r.key) ? ' · 🔒' : '')));
+    const nu = unreadOf(r.key); if (nu) go.append(el('span', 'bdg', nu > 99 ? '99+' : String(nu)));
     go.onclick = async () => {
       if (r.key === S.key) return;
       if (hasLock(r.key) && !(await askKey('Kunci untuk "' + r.name + '"', p => checkLock(r.key, p)))) return;
@@ -1181,7 +1249,7 @@ function fillRooms(ul) {
       SS.set(ROOMS_KEY, getRooms().filter(x => x.key !== r.key)); LS.del(lockKey(r.key));
       if (r.key === S.key) { closeRoom(); if (getRooms().length) showList(); else showLogin(); }
       else if (!getRooms().length) showLogin();
-      else { renderSide(); if (!$('#v-list').hidden) showList(); }
+      else { SS.del(seenKey(r.key)); syncWatch(); renderSide(); if (!$('#v-list').hidden) showList(); }
     };
     li.append(go, rm); ul.append(li);
   }
@@ -1239,6 +1307,7 @@ function openChat() {
 }
 function stopEditSilently() { clearReply(); S.editing = null; $('#editBar').hidden = true; $('#send').textContent = 'Kirim'; $('#input').value = ''; }
 function closeRoom() {
+  markSeen(S.key, S.newestT);
   clearInterval(tickTimer); clearInterval(presTimer); dropPresence(false);
   if (S.es) S.es.close(); S.es = null;
   S.key = ''; S.tree = {}; imgCache.clear();
@@ -1248,7 +1317,7 @@ function exitRoom() {
   const key = S.key, r = getRooms().find(x => x.key === key);
   if (!confirm('Keluar dari "' + (r ? r.name : 'room ini') + '"? Kamu perlu nama room dan password untuk masuk lagi.')) return;
   SS.set(ROOMS_KEY, getRooms().filter(x => x.key !== key)); LS.del(lockKey(key));
-  leave();
+  leave(); SS.del(seenKey(key));
 }
 function leave() { closeRoom(); if (getRooms().length) showList(); else showLogin(); }
 
@@ -1290,6 +1359,7 @@ function boot() {
   $('#wipeBtn').onclick = wipeAll;
   $('#pSound').onchange = e => { PREFS.sound = e.target.checked; savePrefs(); if (PREFS.sound) { ensureAudio(); beep(); } };
   $('#pPres').onchange = e => { PREFS.pres = e.target.checked; savePrefs(); };
+  $('#pOther').onchange = e => { PREFS.other = e.target.checked; savePrefs(); syncWatch(); };
   $('#pRead').onchange = e => { PREFS.read = e.target.checked; savePrefs(); if (PREFS.read) markRead(S.newestT); };
   $('#pNotif').onchange = async e => {
     if (!e.target.checked) { PREFS.notif = false; savePrefs(); return; }
